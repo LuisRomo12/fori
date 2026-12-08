@@ -81,15 +81,15 @@ def compress_image_b64(base64_string: str, max_dimension: int = 800, quality: in
 DATABASE_URL = os.environ.get("DATABASE_URL")
 
 if not DATABASE_URL:
-    usuario = os.environ.get("DB_USER", "postgres")
-    password = os.environ.get("DB_PASSWORD", "password_secreta")
-    password_encoded = urllib.parse.quote_plus(password)
-    DATABASE_URL = f"postgresql://{usuario}:{password_encoded}@localhost:5432/floreria_db"
-elif DATABASE_URL.startswith("postgres://"):
-    # Fix para compatibilidad con SQLAlchemy 2.0 (ej. Supabase / Neon / Render)
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    # Usar SQLite local automático sin requerir instalación de PostgreSQL
+    db_file = os.path.join(os.path.dirname(__file__), "floreria.db")
+    DATABASE_URL = f"sqlite:///{db_file}"
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    if DATABASE_URL.startswith("postgres://"):
+        DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    engine = create_engine(DATABASE_URL)
 
-engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -130,16 +130,101 @@ class DireccionDB(Base):
 # Crear tablas automáticamente al iniciar
 Base.metadata.create_all(bind=engine)
 
+def init_tables():
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS categorias (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre VARCHAR(100) NOT NULL UNIQUE,
+                descripcion TEXT
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS flores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre VARCHAR(150) NOT NULL,
+                categoria_id INTEGER,
+                precio REAL NOT NULL,
+                stock INTEGER DEFAULT 10,
+                imagen_url TEXT,
+                imagenes_extra TEXT DEFAULT '[]',
+                descripcion_detallada TEXT,
+                sku VARCHAR(50),
+                tags VARCHAR(200),
+                recomendaciones TEXT
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS accesorios_categorias (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre VARCHAR(100) NOT NULL,
+                icono VARCHAR(50)
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS accesorios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre VARCHAR(150) NOT NULL,
+                categoria_id INTEGER,
+                precio REAL NOT NULL,
+                stock INTEGER DEFAULT 10,
+                imagen_data TEXT,
+                descripcion TEXT,
+                sku VARCHAR(50)
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS carrito (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS carrito_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                carrito_id INTEGER NOT NULL,
+                flor_id INTEGER,
+                accesorio_id INTEGER,
+                cantidad INTEGER DEFAULT 1,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """))
+        # Sembrar categorías de prueba si está vacío
+        res = conn.execute(text("SELECT COUNT(*) FROM categorias")).scalar()
+        if res == 0:
+            conn.execute(text("""
+                INSERT INTO categorias (nombre, descripcion) VALUES
+                ('Rosas', 'Elegantes rosas frescas en diversas tonalidades.'),
+                ('Tulipanes', 'Tulipanes importados de la más alta calidad.'),
+                ('Girasoles', 'Girasoles radiantes llenos de energía y color.'),
+                ('Orquídeas', 'Orquídeas exóticas y delicadas ideales para regalo.'),
+                ('Silvestres', 'Variedad de flores campestres y aromáticas.'),
+                ('Mixtas', 'Arreglos combinados para cualquier ocasión.');
+            """))
+        # Sembrar flores de prueba si está vacío
+        res_flores = conn.execute(text("SELECT COUNT(*) FROM flores")).scalar()
+        if res_flores == 0:
+            conn.execute(text("""
+                INSERT INTO flores (nombre, categoria_id, precio, stock, descripcion_detallada, sku, tags) VALUES
+                ('Ramo de 12 Rosas Rojas', 1, 450.00, 25, 'Clásico ramo de 12 rosas rojas aterciopeladas con follaje fino.', 'ROS-001', 'rosas,rojo,amor'),
+                ('Bouquet Dulce Romance', 2, 580.00, 15, 'Arreglo de tulipanes rosados y blancos con papel importado.', 'TUL-001', 'tulipanes,romance,rosado'),
+                ('Girasoles Radiantes', 3, 380.00, 20, 'Trío de girasoles con follaje verde fresco y envoltura de yute.', 'GIR-001', 'girasoles,amarillo,alegria'),
+                ('Orquídea Phalaenopsis Blanca', 4, 850.00, 10, 'Hermosa orquídea en maceta de cerámica blanca con sustrato nutritivo.', 'ORQ-001', 'orquideas,blanco,elegante'),
+                ('Ramo Silvestre de Primavera', 5, 320.00, 18, 'Mezcla campestre de lavanda, margaritas y eucalipto fresco.', 'SIL-001', 'silvestre,primavera,aroma'),
+                ('Arreglo Especial Mixto', 6, 620.00, 12, 'Combinación premium de lirios, rosas y follaje exótico.', 'MIX-001', 'mixto,premium,evento');
+            """))
+
+try:
+    init_tables()
+except Exception as e:
+    print(f"Nota en init_tables: {e}")
+
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173", 
-        "http://127.0.0.1:5173",
-        "http://localhost:5501",
-        "http://127.0.0.1:5501"
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -394,7 +479,7 @@ async def search_flores(
     params = {"max_price": max_price}
     
     if q:
-        query += " AND nombre ILIKE :q"
+        query += " AND nombre LIKE :q"
         params["q"] = f"%{q}%"
         
     if category:

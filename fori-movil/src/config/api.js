@@ -7,10 +7,13 @@ import { Platform } from 'react-native';
  * - Dispositivo Físico: Usar la IP local de tu PC (ej: 192.168.1.X:8000).
  */
 const getDefaultApiUrl = () => {
+  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
+    return `http://${window.location.hostname}:8000`;
+  }
   if (Platform.OS === 'android') {
     return 'http://10.0.2.2:8000';
   }
-  return 'http://127.0.0.1:8000';
+  return 'http://172.20.10.8:8000';
 };
 
 export const API_CONFIG = {
